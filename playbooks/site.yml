@@ -1,0 +1,46 @@
+---
+- name: 배포 시작 상태 기록
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: 이전 성공 보고서 무효화
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir | dirname }}/output/deployment-report.json"
+        content: '{"status":"deployment_started"}'
+        mode: '0600'
+      when: not ansible_check_mode
+
+- ansible.builtin.import_playbook: controller.yml
+
+- name: 01 | 실습 서버 사전 검증 및 공통 보안 설정
+  hosts: web:db
+  become: true
+  any_errors_fatal: true
+  roles:
+    - preflight
+    - common
+
+- name: 02 | MariaDB 및 sungjuk 스키마, TLS 및 최소 권한
+  hosts: db
+  become: true
+  any_errors_fatal: true
+  roles:
+    - db
+
+- name: 03 | Apache 및 PHP 성적 조회 웹 앱 배포
+  hosts: web
+  become: true
+  any_errors_fatal: true
+  roles:
+    - web
+
+- name: 04 | 종단 간 연결, HTTPS, TLS, 접근 차단 검증
+  hosts: web
+  become: false
+  gather_facts: false
+  roles:
+    - verify

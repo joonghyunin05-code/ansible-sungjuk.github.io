@@ -1,0 +1,4 @@
+# 이 예제 파일은 비밀을 포함하지 않는다. vault.yml을 새로 만들 것.
+# ansible-vault create inventory/group_vars/all/vault.yml
+# 내부에 아래 변수만 정의한다 (32~64자 영숫자 권장).
+# vault_db_password: "<생성한 비밀번호>"

@@ -1,0 +1,6 @@
+# Managed by Ansible - dedicated Sungjuk Web VM only.
+# Back up distro ssl.conf; remove its default localhost certificate vhost.
+# VirtualHost + certificate directives live in 00-sungjuk.conf.
+Listen {{ web_ip }}:443 https
+SSLSessionCache shmcb:/run/httpd/sslcache(512000)
+SSLSessionCacheTimeout 300

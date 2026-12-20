@@ -1,0 +1,211 @@
+---
+- name: Apache 및 PHP 패키지 설치
+  ansible.builtin.dnf:
+    name: [httpd, mod_ssl, php, php-cli, php-fpm, php-mysqlnd]
+    state: present
+- name: 웹 PKI 개인 디렉터리
+  ansible.builtin.file:
+    path: /root/sungjuk-web-pki
+    state: directory
+    mode: '0700'
+    owner: root
+    group: root
+- name: 웹 전용 CA 생성
+  ansible.builtin.command:
+    argv: [openssl, req, -x509, -newkey, 'rsa:3072', -nodes, -sha256, -days, '365', -subj, '/CN=Sungjuk Lab Web CA', -addext, 'basicConstraints=critical,CA:TRUE', -addext, 'keyUsage=critical,keyCertSign,cRLSign', -keyout, /root/sungjuk-web-pki/ca.key, -out, /root/sungjuk-web-pki/ca.crt]
+    creates: /root/sungjuk-web-pki/ca.crt
+- name: 웹 CA 키 보호
+  ansible.builtin.file:
+    path: /root/sungjuk-web-pki/ca.key
+    mode: '0600'
+- name: 웹 개인키 및 CSR 생성
+  ansible.builtin.command:
+    argv: [openssl, req, -new, -newkey, 'rsa:3072', -nodes, -subj, "/CN={{ web_name }}", -keyout, /root/sungjuk-web-pki/server.key, -out, /root/sungjuk-web-pki/server.csr]
+    creates: /root/sungjuk-web-pki/server.csr
+- name: 웹 인증서 확장 설정
+  ansible.builtin.template:
+    src: web.ext.j2
+    dest: /root/sungjuk-web-pki/server.ext
+    mode: '0600'
+- name: 웹 서버 인증서 서명
+  ansible.builtin.command:
+    argv: [openssl, x509, -req, -in, /root/sungjuk-web-pki/server.csr, -CA, /root/sungjuk-web-pki/ca.crt, -CAkey, /root/sungjuk-web-pki/ca.key, -CAcreateserial, -days, '365', -sha256, -extfile, /root/sungjuk-web-pki/server.ext, -out, /root/sungjuk-web-pki/server.crt]
+    creates: /root/sungjuk-web-pki/server.crt
+- name: 웹 인증서 유효성 및 IP 검증
+  ansible.builtin.command:
+    argv: [openssl, verify, -CAfile, /root/sungjuk-web-pki/ca.crt, -verify_ip, "{{ web_ip }}", /root/sungjuk-web-pki/server.crt]
+  changed_when: false
+- name: TLS 서버 인증서 설치
+  ansible.builtin.copy:
+    src: /root/sungjuk-web-pki/server.crt
+    dest: /etc/pki/tls/certs/sungjuk-web.crt
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload httpd
+- name: TLS 개인키 설치
+  ansible.builtin.copy:
+    src: /root/sungjuk-web-pki/server.key
+    dest: /etc/pki/tls/private/sungjuk-web.key
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0600'
+  notify: reload httpd
+- name: 웹 공개 CA를 제어 노드에 수집
+  ansible.builtin.fetch:
+    src: /root/sungjuk-web-pki/ca.crt
+    dest: "{{ output_dir }}/web-ca.crt"
+    flat: true
+- name: 애플리케이션 디렉터리 생성
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: apache
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /var/www/sungjuk, mode: '0755'}
+    - {path: "{{ public_dir }}", mode: '0755'}
+    - {path: "{{ private_dir }}", mode: '0750'}
+- name: 홈페이지, 상태 API, 스타일 배포
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ public_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [index.php, health.php, style.css]
+- name: DB 연결 코드 배포 (웹 루트 외부)
+  ansible.builtin.copy:
+    src: db.php
+    dest: "{{ private_dir }}/db.php"
+    owner: root
+    group: apache
+    mode: '0640'
+- name: 비밀 설정 배포 (웹 루트 외부)
+  ansible.builtin.template:
+    src: db.json.j2
+    dest: "{{ private_dir }}/db.json"
+    owner: root
+    group: apache
+    mode: '0640'
+  no_log: true
+  diff: false
+- name: DB 공개 CA 복사
+  ansible.builtin.copy:
+    src: "{{ output_dir }}/db-ca.crt"
+    dest: "{{ private_dir }}/db-ca.crt"
+    owner: root
+    group: apache
+    mode: '0640'
+- name: PHP 설정 보안 강화
+  ansible.builtin.copy:
+    dest: /etc/php.d/90-sungjuk-hardening.ini
+    content: |
+      expose_php = Off
+      display_errors = Off
+      log_errors = On
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: restart php-fpm
+- name: 기본 SELinux 레이블 복구
+  ansible.builtin.command:
+    argv: [restorecon, -Rv, /var/www/sungjuk, /var/www/sungjuk-private, /etc/pki/tls/certs/sungjuk-web.crt, /etc/pki/tls/private/sungjuk-web.key]
+  register: web_label
+  changed_when: web_label.stdout | length > 0
+- name: SELinux 웹 프로세스의 DB 연결 허용
+  ansible.posix.seboolean:
+    name: httpd_can_network_connect_db
+    state: true
+    persistent: true
+- name: PHP 구문 확인
+  ansible.builtin.command:
+    argv: [php, -l, "{{ item }}"]
+  loop:
+    - "{{ public_dir }}/index.php"
+    - "{{ public_dir }}/health.php"
+    - "{{ private_dir }}/db.php"
+  changed_when: false
+- name: Apache 가상 호스트 보안 구성
+  ansible.builtin.template:
+    src: apache.conf.j2
+    dest: /etc/httpd/conf.d/00-sungjuk.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: reload httpd
+- name: 기본 SSL 설정을 Sungjuk 전용 리스너로 변경
+  ansible.builtin.template:
+    src: ssl-listener.conf.j2
+    dest: /etc/httpd/conf.d/ssl.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: reload httpd
+- name: 웹 SSL 인증서 및 개인키 존재 확인
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - /etc/pki/tls/certs/sungjuk-web.crt
+    - /etc/pki/tls/private/sungjuk-web.key
+  register: web_tls_stat
+- name: Apache 설정 검사 전 인증서 파일 누락 방지
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg | default(false)
+      - (item.stat.size | default(0) | int) > 0
+    fail_msg: "웹 TLS 파일이 없거나 비어 있습니다: {{ item.item }}"
+  loop: "{{ web_tls_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+- name: Apache 설정 검사
+  ansible.builtin.command: httpd -t
+  changed_when: false
+- name: 기존 일반 HTTP 및 HTTPS 서비스 허용 삭제
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    service: "{{ item }}"
+    state: disabled
+    permanent: true
+    immediate: true
+  loop: [http, https]
+- name: 일반 웹 포트 허용 삭제
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    port: "{{ item }}/tcp"
+    state: disabled
+    permanent: true
+    immediate: true
+  loop: [80, 443]
+- name: 실습망에서만 웹 포트 허용
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    rich_rule: 'rule family="ipv4" priority="-110" source address="{{ lab_cidr }}" port port="{{ item }}" protocol="tcp" accept'
+    state: enabled
+    permanent: true
+    immediate: true
+  loop: [80, 443]
+- name: 나머지 IPv4 웹 접근 거부
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    rich_rule: 'rule family="ipv4" priority="-100" port port="{{ item }}" protocol="tcp" reject'
+    state: enabled
+    permanent: true
+    immediate: true
+  loop: [80, 443]
+- name: PHP-FPM 및 Apache 시작
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [php-fpm, httpd]
+- name: 즉시 핸들러 실행
+  ansible.builtin.meta: flush_handlers

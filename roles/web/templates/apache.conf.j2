@@ -1,0 +1,36 @@
+# Dedicated RHEL 9 lab vhost (project-managed ssl.conf supplies Listen)
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+<VirtualHost {{ web_ip }}:80>
+    ServerName {{ web_name }}
+    Redirect permanent / https://{{ web_ip }}/
+</VirtualHost>
+<VirtualHost {{ web_ip }}:443>
+    ServerName {{ web_name }}
+    ServerAlias {{ web_ip }}
+    DocumentRoot "{{ public_dir }}"
+    SSLEngine on
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    SSLCertificateFile /etc/pki/tls/certs/sungjuk-web.crt
+    SSLCertificateKeyFile /etc/pki/tls/private/sungjuk-web.key
+    <Directory "{{ public_dir }}">
+        Options -Indexes -ExecCGI -Includes
+        AllowOverride None
+        Require ip {{ lab_cidr }}
+        DirectoryIndex index.php
+        <FilesMatch "\.php$">
+            SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"
+        </FilesMatch>
+    </Directory>
+    <Directory "{{ private_dir }}">
+        Require all denied
+    </Directory>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set Content-Security-Policy "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    Header always set Cache-Control "no-store"
+    ErrorLog logs/sungjuk_error.log
+    CustomLog logs/sungjuk_access.log combined
+</VirtualHost>

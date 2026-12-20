@@ -1,0 +1,10 @@
+inventory/group_vars/all/vault.yml
+output/*
+!output/.gitkeep
+*.retry
+*.bak
+__pycache__/
+.venv/
+collections/
+*.pyc
+*.tmp

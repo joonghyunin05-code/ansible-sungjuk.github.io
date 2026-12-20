@@ -1,0 +1,20 @@
+---
+- name: Control Node Python 3.12 / Ansible Core 2.21 및 Collection 격리 검증
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: 프로젝트 실행 환경 확인 (로컬 보고서 생성)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir | dirname }}/scripts/check_env.py"
+      register: control_env
+      changed_when: false
+    - name: Control Node 환경 보고서 위치
+      ansible.builtin.debug:
+        msg: "{{ playbook_dir | dirname }}/output/environment-report.json"

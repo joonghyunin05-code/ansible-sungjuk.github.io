@@ -1,0 +1,10 @@
+# Managed by Ansible - dedicated lab
+[mariadb]
+bind-address={{ db_ip }}
+port=3306
+local-infile=0
+ssl-ca={{ db_tls_ca_file }}
+ssl-cert={{ db_tls_cert_file }}
+ssl-key={{ db_tls_key_file }}
+require-secure-transport=ON
+tls-version=TLSv1.2,TLSv1.3

@@ -1,0 +1,14 @@
+---
+- name: restart php-fpm
+  ansible.builtin.systemd_service:
+    name: php-fpm
+    state: restarted
+- name: validate and reload httpd
+  ansible.builtin.command: httpd -t
+  changed_when: false
+  listen: reload httpd
+- name: reload apache service
+  ansible.builtin.systemd_service:
+    name: httpd
+    state: reloaded
+  listen: reload httpd

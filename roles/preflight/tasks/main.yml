@@ -1,0 +1,79 @@
+---
+- name: 검증된 전용 실습 장비만 허용
+  ansible.builtin.assert:
+    that:
+      - lab_confirm | bool
+      - ansible_facts['distribution'] == 'RedHat'
+      - ansible_facts['distribution_major_version'] == '9'
+      - ansible_facts['python']['version']['major'] == 3
+      - ansible_facts['python']['version']['minor'] >= 9
+      - ansible_facts['selinux'].status == 'enabled'
+      - ansible_facts['selinux'].mode == 'enforcing'
+      - not ansible_check_mode
+      - groups['web'] | length == 1
+      - groups['db'] | length == 1
+      - web_ip == hostvars[groups['web'][0]].ansible_host
+      - db_ip == hostvars[groups['db'][0]].ansible_host
+      - (ansible_host == web_ip) or (ansible_host == db_ip)
+      - ansible_host in ansible_facts['all_ipv4_addresses']
+    fail_msg: "전용 RHEL 9 실습 장비, Enforcing, 올바른 IP, -e lab_confirm=true 필요. 전체 배포 --check 미지원."
+- name: RHEL 마이너 버전 출력
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} RHEL {{ ansible_facts['distribution_version'] }} (목표 9.9)"
+- name: Vault 암호 형식 확인
+  ansible.builtin.assert:
+    that:
+      - vault_db_password is defined
+      - vault_db_password is string
+      - vault_db_password | default('') is match('^[A-Za-z0-9]{32,64}$')
+    fail_msg: "Vault 내 32~64자 영숫자 DB 암호가 필요합니다."
+  no_log: true
+- name: firewalld 활성 확인
+  ansible.builtin.command: firewall-cmd --state
+  changed_when: false
+- name: 대상 인터페이스 찾기
+  ansible.builtin.shell: |
+    set -o pipefail
+    ip -o -4 addr show | awk -v target="$TARGET/" 'index($4,target)==1 {print $2}'
+  args:
+    executable: /bin/bash
+  environment:
+    TARGET: "{{ ansible_host }}"
+  register: lab_interface
+  changed_when: false
+  failed_when: lab_interface.rc != 0 or lab_interface.stdout_lines | length != 1
+- name: 활성 zone 조회
+  ansible.builtin.command:
+    argv: [firewall-cmd, "--get-zone-of-interface={{ lab_interface.stdout }}"]
+  register: current_zone
+  changed_when: false
+- name: 등록 zone 확인
+  ansible.builtin.assert:
+    that:
+      - current_zone.stdout == firewall_zone
+    fail_msg: "실습 인터페이스를 명시적 zone에 연결하고 firewall_zone을 맞추세요."
+- name: zone target 확인
+  ansible.builtin.command:
+    argv: [firewall-cmd, "--zone={{ firewall_zone }}", --list-all]
+  register: zone_runtime
+  changed_when: false
+- name: 영구 zone 확인
+  ansible.builtin.command:
+    argv: [firewall-cmd, --permanent, "--zone={{ firewall_zone }}", --list-all]
+  register: zone_permanent
+  changed_when: false
+- name: 관리 SSH 유지 및 허용형 zone 거부
+  ansible.builtin.assert:
+    that:
+      - "'target: default' in zone_runtime.stdout or 'target: DROP' in zone_runtime.stdout or 'target: REJECT' in zone_runtime.stdout"
+      - "'target: default' in zone_permanent.stdout or 'target: DROP' in zone_permanent.stdout or 'target: REJECT' in zone_permanent.stdout"
+      - zone_runtime.stdout is search('(?m)^ *services:.* ssh( |$)')
+      - zone_permanent.stdout is search('(?m)^ *services:.* ssh( |$)')
+    fail_msg: "zone 정책과 SSH 서비스를 먼저 확인하세요. trusted zone은 지원하지 않습니다."
+- name: 지원되는 저장소 확인
+  ansible.builtin.command: dnf -q repolist --enabled
+  register: repos
+  changed_when: false
+- name: 저장소 결과
+  ansible.builtin.debug:
+    var: repos.stdout_lines

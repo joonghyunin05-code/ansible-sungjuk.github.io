@@ -1,0 +1,6 @@
+{
+  "host": {{ db_ip | to_json }},
+  "user": {{ app_db_user | to_json }},
+  "password": {{ vault_db_password | to_json }},
+  "ca": {{ (private_dir + '/db-ca.crt') | to_json }}
+}

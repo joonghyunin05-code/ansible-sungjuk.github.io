@@ -1,0 +1,8 @@
+---
+- ansible.builtin.import_playbook: controller.yml
+
+- name: 독립 검증
+  hosts: web
+  gather_facts: false
+  roles:
+    - verify

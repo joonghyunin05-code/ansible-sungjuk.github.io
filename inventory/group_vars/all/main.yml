@@ -1,0 +1,19 @@
+# 명시적으로 -e lab_confirm=true 를 제공해야 배포 가능
+lab_confirm: false
+control_ip: 192.168.201.50
+web_ip: 192.168.201.10
+db_ip: 192.168.201.20
+web_name: www.idm.koreai.edu
+db_name: db.idm.koreai.edu
+lab_cidr: 192.168.201.0/24
+# 각 관리 대상에서 firewall-cmd --get-active-zones 로 확인
+# 다르면 host_vars/www.yml 또는 host_vars/db01.yml로 개별 지정
+firewall_zone: public
+db_socket: /var/lib/mysql/mysql.sock
+app_db_user: sungjuk_reader
+project_root: "{{ playbook_dir | dirname }}"
+output_dir: "{{ project_root }}/output"
+public_dir: /var/www/sungjuk/public
+private_dir: /var/www/sungjuk-private
+# 암호는 vault.yml에서만 제공
+# vault_db_password: ...

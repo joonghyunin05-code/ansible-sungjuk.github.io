@@ -1,0 +1,6 @@
+---
+# Shared by copy, stat, restorecon and MariaDB config: one source of truth.
+# Avoid placing certificates under the MariaDB datadir before initialization.
+db_tls_ca_file: /etc/pki/tls/certs/sungjuk-db-ca.crt
+db_tls_cert_file: /etc/pki/tls/certs/sungjuk-db.crt
+db_tls_key_file: /etc/pki/tls/private/sungjuk-db.key

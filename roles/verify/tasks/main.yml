@@ -1,0 +1,82 @@
+---
+- name: Control Node에서 HTTPS 종단 간 검증
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  block:
+    - name: 검증 시작 상태 기록 (이전 성공 보고서 대체)
+      ansible.builtin.copy:
+        dest: "{{ output_dir }}/deployment-report.json"
+        content: '{"status":"verification_started"}'
+        mode: '0600'
+    - name: HTTP 요청이 HTTPS로 리다이렉트 되는지 확인
+      ansible.builtin.uri:
+        url: "http://{{ web_ip }}/"
+        follow_redirects: none
+        status_code: 301
+        use_proxy: false
+      register: redirect_result
+    - name: 인증서 검증 포함 HTTPS 홈페이지 확인
+      ansible.builtin.uri:
+        url: "https://{{ web_ip }}/"
+        ca_path: "{{ output_dir }}/web-ca.crt"
+        validate_certs: true
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: homepage
+    - name: DB TLS 및 score 레코드 확인
+      ansible.builtin.uri:
+        url: "https://{{ web_ip }}/health.php"
+        ca_path: "{{ output_dir }}/web-ca.crt"
+        validate_certs: true
+        use_proxy: false
+        return_content: true
+        status_code: 200
+      register: health
+      retries: 5
+      delay: 3
+      until: health.status | default(0) == 200
+    - name: 학번 검색 검증
+      ansible.builtin.uri:
+        url: "https://{{ web_ip }}/?q=S001"
+        ca_path: "{{ output_dir }}/web-ca.crt"
+        validate_certs: true
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: filtered_page
+    - name: 민감 설정 URL 비노출 확인
+      ansible.builtin.uri:
+        url: "https://{{ web_ip }}/db.json"
+        ca_path: "{{ output_dir }}/web-ca.crt"
+        validate_certs: true
+        use_proxy: false
+        status_code: [403, 404]
+      register: private_result
+    - name: Control Node의 직접 DB 접속 차단 확인
+      ansible.builtin.wait_for:
+        host: "{{ db_ip }}"
+        port: 3306
+        state: stopped
+        connect_timeout: 2
+        timeout: 8
+      register: denied
+    - name: 검증 조건 확인
+      ansible.builtin.assert:
+        that:
+          - redirect_result.location is match('^https://')
+          - "'SUNGJUK' in homepage.content"
+          - homepage.x_content_type_options == 'nosniff'
+          - homepage.x_frame_options == 'DENY'
+          - health.json.status == 'ok'
+          - health.json.db_tls | bool
+          - health.json.records | int >= 5
+          - "'S001' in filtered_page.content"
+          - "'S002' not in filtered_page.content"
+    - name: 실제 검증 완료 후 보고서 생성
+      ansible.builtin.copy:
+        dest: "{{ output_dir }}/deployment-report.json"
+        content: "{{ {'status':'passed','project_version':'2.1.0','ansible_core':ansible_version.full,'web_ip':web_ip,'db_ip':db_ip,'https_status':homepage.status,'http_redirect':redirect_result.status,'db_tls':health.json.db_tls,'record_count':health.json.records,'direct_db_from_control':'blocked','private_config_http_status':private_result.status,'validated_at':lookup('pipe','date -u +%FT%TZ')} | to_nice_json }}\n"
+        mode: '0600'

@@ -1,0 +1,273 @@
+---
+- name: MariaDB 및 Python DB 드라이버 설치
+  ansible.builtin.dnf:
+    name: [mariadb-server, mariadb, python3-PyMySQL]
+    state: present
+- name: MariaDB 시스템 테이블 초기화 여부 확인
+  ansible.builtin.stat:
+    path: /var/lib/mysql/mysql
+    follow: false
+  register: db_system_dir
+- name: 이전 v2.0 TLS 디렉터리 잔재 확인
+  ansible.builtin.stat:
+    path: /var/lib/mysql/sungjuk-tls
+    follow: false
+  register: db_legacy_tls
+- name: 미초기화 DB에 남은 TLS 디렉터리 보호 (자동 삭제하지 않음)
+  ansible.builtin.assert:
+    that:
+      - (db_system_dir.stat.isdir | default(false)) or not db_legacy_tls.stat.exists
+    fail_msg: >-
+      /var/lib/mysql/mysql 시스템 테이블이 없고 v2.0의
+      /var/lib/mysql/sungjuk-tls가 존재합니다.
+      DB 서버의 journalctl 및 데이터 디렉터리를 관리자 확인 후,
+      실습 가이드의 조건부 백업 절차를 수행하세요.
+      이 Playbook은 기존 DB 데이터 및 TLS 자료를 자동 삭제/이동하지 않습니다.
+- name: DB TLS 경로를 데이터 디렉터리와 분리했는지 확인
+  ansible.builtin.assert:
+    that:
+      - db_tls_ca_file is match('^/etc/pki/tls/certs/[^/]+$')
+      - db_tls_cert_file is match('^/etc/pki/tls/certs/[^/]+$')
+      - db_tls_key_file is match('^/etc/pki/tls/private/[^/]+$')
+      - db_tls_ca_file != db_tls_cert_file
+    fail_msg: "RHEL PKI 표준 디렉터리의 서로 다른 인증서/키 경로를 사용하세요."
+- name: CA 개인 디렉터리 생성
+  ansible.builtin.file:
+    path: /root/sungjuk-pki
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+- name: 실습 DB 전용 CA 생성 (기존 키 재사용)
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - rsa:3072
+      - -nodes
+      - -sha256
+      - -days
+      - '365'
+      - -subj
+      - /CN=Sungjuk Lab DB CA
+      - -addext
+      - basicConstraints=critical,CA:TRUE
+      - -addext
+      - keyUsage=critical,keyCertSign,cRLSign
+      - -keyout
+      - /root/sungjuk-pki/ca.key
+      - -out
+      - /root/sungjuk-pki/ca.crt
+    creates: /root/sungjuk-pki/ca.crt
+- name: CA 키 접근 제한
+  ansible.builtin.file:
+    path: /root/sungjuk-pki/ca.key
+    mode: '0600'
+- name: DB 서버 키와 CSR 생성
+  ansible.builtin.command:
+    argv: [openssl, req, -new, -newkey, 'rsa:3072', -nodes, -subj, "/CN={{ db_name }}", -keyout, /root/sungjuk-pki/server.key, -out, /root/sungjuk-pki/server.csr]
+    creates: /root/sungjuk-pki/server.csr
+- name: 서버 인증서 확장 속성
+  ansible.builtin.template:
+    src: server.ext.j2
+    dest: /root/sungjuk-pki/server.ext
+    mode: '0600'
+- name: DB 서버 인증서 서명
+  ansible.builtin.command:
+    argv: [openssl, x509, -req, -in, /root/sungjuk-pki/server.csr, -CA, /root/sungjuk-pki/ca.crt, -CAkey, /root/sungjuk-pki/ca.key, -CAcreateserial, -days, '365', -sha256, -extfile, /root/sungjuk-pki/server.ext, -out, /root/sungjuk-pki/server.crt]
+    creates: /root/sungjuk-pki/server.crt
+- name: DB 인증서 유효성 및 IP 검증
+  ansible.builtin.command:
+    argv: [openssl, verify, -CAfile, /root/sungjuk-pki/ca.crt, -verify_ip, "{{ db_ip }}", /root/sungjuk-pki/server.crt]
+  changed_when: false
+- name: MariaDB TLS 인증서 설치 (데이터 디렉터리 외부)
+  ansible.builtin.copy:
+    src: "/root/sungjuk-pki/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: ca.crt, dest: "{{ db_tls_ca_file }}", group: root, mode: '0644'}
+    - {src: server.crt, dest: "{{ db_tls_cert_file }}", group: root, mode: '0644'}
+    - {src: server.key, dest: "{{ db_tls_key_file }}", group: mysql, mode: '0640'}
+  notify: restart mariadb
+- name: 배포된 DB TLS 파일 존재 및 크기 검사
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ db_tls_ca_file }}"
+    - "{{ db_tls_cert_file }}"
+    - "{{ db_tls_key_file }}"
+  register: db_tls_stat
+- name: TLS 파일 누락 또는 경로 불일치 사전 차단
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg | default(false)
+      - (item.stat.size | default(0) | int) > 0
+    fail_msg: "DB TLS 파일이 없거나 비어 있습니다: {{ item.item }}"
+  loop: "{{ db_tls_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+- name: MariaDB TLS 파일 SELinux 레이블 복구
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -v
+      - "{{ db_tls_ca_file }}"
+      - "{{ db_tls_cert_file }}"
+      - "{{ db_tls_key_file }}"
+  register: db_label
+  changed_when: db_label.stdout | length > 0
+- name: 설치된 DB 인증서 체인 및 IP 검증
+  ansible.builtin.command:
+    argv: [openssl, verify, -CAfile, "{{ db_tls_ca_file }}", -verify_ip, "{{ db_ip }}", "{{ db_tls_cert_file }}"]
+  changed_when: false
+- name: DB zone에서 일반 MySQL 서비스/포트 허용 제거
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    service: mysql
+    state: disabled
+    permanent: true
+    immediate: true
+- name: 일반 3306 포트 제거
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    port: 3306/tcp
+    state: disabled
+    permanent: true
+    immediate: true
+- name: WEB 서버에서만 DB 접속 허용
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    rich_rule: 'rule family="ipv4" priority="-110" source address="{{ web_ip }}/32" port port="3306" protocol="tcp" accept'
+    state: enabled
+    permanent: true
+    immediate: true
+- name: 나머지 IPv4 DB 접근을 명시적으로 거부
+  ansible.posix.firewalld:
+    zone: "{{ firewall_zone }}"
+    rich_rule: 'rule family="ipv4" priority="-100" port port="3306" protocol="tcp" reject'
+    state: enabled
+    permanent: true
+    immediate: true
+- name: MariaDB 설정 설치 및 원본 백업
+  ansible.builtin.template:
+    src: sungjuk.cnf.j2
+    dest: /etc/my.cnf.d/99-sungjuk.cnf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: restart mariadb
+- name: MariaDB 서비스 시작
+  ansible.builtin.systemd_service:
+    name: mariadb
+    enabled: true
+    state: started
+- name: 변경된 설정 즉시 적용
+  ansible.builtin.meta: flush_handlers
+- name: 로컬 Unix socket 인증으로 DB 생성
+  community.mysql.mysql_db:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    name: sungjuk
+    encoding: utf8mb4
+    collation: utf8mb4_unicode_ci
+    state: present
+- name: score 테이블 존재 여부 조사
+  community.mysql.mysql_query:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    query: "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema='sungjuk' AND table_name='score'"
+  register: table_status
+  changed_when: false
+- name: score 테이블 생성
+  community.mysql.mysql_query:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    login_db: sungjuk
+    query: |
+      CREATE TABLE IF NOT EXISTS score (
+        student_no VARCHAR(12) PRIMARY KEY,
+        name VARCHAR(50) NOT NULL,
+        korean TINYINT UNSIGNED NOT NULL CHECK(korean BETWEEN 0 AND 100),
+        english TINYINT UNSIGNED NOT NULL CHECK(english BETWEEN 0 AND 100),
+        math TINYINT UNSIGNED NOT NULL CHECK(math BETWEEN 0 AND 100)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  when: table_status.query_result[0][0].n | int == 0
+- name: 예제 학생 존재 확인
+  community.mysql.mysql_query:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    login_db: sungjuk
+    query: "SELECT student_no FROM score WHERE student_no IN ('S001','S002','S003','S004','S005')"
+  register: existing_students
+  changed_when: false
+- name: 존재하지 않는 실습용 가명 데이터만 입력
+  community.mysql.mysql_query:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    login_db: sungjuk
+    query: "INSERT INTO score(student_no,name,korean,english,math) VALUES (%s,%s,%s,%s,%s)"
+    positional_args: "{{ item }}"
+  loop:
+    - ['S001', '학생 A', 95, 88, 92]
+    - ['S002', '학생 B', 86, 91, 83]
+    - ['S003', '학생 C', 76, 82, 89]
+    - ['S004', '학생 D', 99, 94, 96]
+    - ['S005', '학생 E', 88, 85, 90]
+  when: item[0] not in (existing_students.query_result[0] | map(attribute='student_no') | list)
+- name: 앱 전용 SELECT 계정 생성 및 권한 수렴
+  community.mysql.mysql_user:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    name: "{{ app_db_user }}"
+    host: "{{ web_ip }}"
+    password: "{{ vault_db_password }}"
+    priv: 'sungjuk.score:SELECT'
+    append_privs: false
+    column_case_sensitive: true
+    state: present
+  no_log: true
+- name: 익명 계정 제거
+  community.mysql.mysql_user:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    name: ''
+    host_all: true
+    state: absent
+- name: 원격 root 계정과 TLS 활성 상태 확인
+  community.mysql.mysql_query:
+    login_user: root
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    query:
+      - "SELECT COUNT(*) AS n FROM mysql.user WHERE User='root' AND Host NOT IN ('localhost','127.0.0.1','::1')"
+      - "SHOW VARIABLES LIKE 'have_ssl'"
+      - "SHOW VARIABLES LIKE 'require_secure_transport'"
+  register: db_security
+  changed_when: false
+- name: DB 보안 검증
+  ansible.builtin.assert:
+    that:
+      - db_security.query_result[0][0].n | int == 0
+      - db_security.query_result[1][0].Value == 'YES'
+      - db_security.query_result[2][0].Value == 'ON'
+- name: DB CA 공개 인증서를 제어 노드로 수집
+  ansible.builtin.fetch:
+    src: /root/sungjuk-pki/ca.crt
+    dest: "{{ output_dir }}/db-ca.crt"
+    flat: true

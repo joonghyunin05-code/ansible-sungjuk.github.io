@@ -1,0 +1,21 @@
+---
+- name: 공통 패키지 설치
+  ansible.builtin.dnf:
+    name:
+      - audit
+      - openssl
+      - policycoreutils
+      - python3-libselinux
+      - python3-libsemanage
+      - python3-firewall
+    state: present
+- name: auditd 활성화
+  ansible.builtin.systemd_service:
+    name: auditd
+    enabled: true
+    state: started
+- name: SELinux 상태 재확인
+  ansible.builtin.command: getenforce
+  register: selinux_status
+  changed_when: false
+  failed_when: selinux_status.stdout != 'Enforcing'

@@ -1,0 +1,21 @@
+Sungjuk Ansible v2.1.0 — 2026-12-20
+Python 3.12.16 / Ansible Core 2.21.7
+Collections: ansible.posix 2.2.2, community.mysql 3.16.1
+Project-only Collection path and rejected extra path — passed
+Encrypted temporary Vault and inventory graph (db01, www) — passed
+Syntax checks: site/preflight/verify/controller — passed
+Module resolution: firewalld/seboolean/mysql_db/mysql_user/mysql_query — passed
+Offline regression suite:
+  test_apache_stock_ssl_regression — ok
+  test_certificates — ok
+  test_controller_guard — ok
+  test_core_and_isolation — ok
+  test_db_tls_paths_regression — ok
+  test_inventory_and_roles — ok
+  test_security_contracts — ok
+  test_yaml — ok
+Ran 8 tests: OK
+Unix socket probe — PermissionError [Errno 1] Operation not permitted.
+New artifact's actual RHEL remote deployment, Apache httpd -t / PHP / MariaDB end-to-end — not run.
+Prior user field log: corrected DB service/DDL/5 sample rows/DB security/PHP lint succeeded.
+Prior Apache failure: ssl.conf localhost.crt missing; v2.1 includes dedicated Listener fix.

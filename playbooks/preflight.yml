@@ -1,0 +1,9 @@
+---
+- ansible.builtin.import_playbook: controller.yml
+
+- name: 사전 확인 (변경 없음)
+  hosts: web:db
+  become: true
+  any_errors_fatal: true
+  roles:
+    - preflight

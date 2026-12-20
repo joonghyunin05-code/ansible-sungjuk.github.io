@@ -1,0 +1,45 @@
+{
+  "project": "sungjuk-ansible",
+  "version": "2.1.0",
+  "date": "2026-12-20",
+  "scope": "build_environment_and_user_reported_prior_deployment",
+  "versions": {
+    "python": "3.12.16",
+    "ansible_core": "2.21.7",
+    "ansible.posix": "2.2.2",
+    "community.mysql": "3.16.1"
+  },
+  "build_results": [
+    {"test": "python_venv_and_core_install", "status": "passed"},
+    {"test": "project_collection_versions_and_runtime_metadata", "status": "passed"},
+    {"test": "environment_guard_positive_and_negative_path_override", "status": "passed"},
+    {"test": "inventory_graph", "status": "passed"},
+    {"test": "temporary_encrypted_vault_read", "status": "passed"},
+    {"test": "site_preflight_verify_controller_syntax_checks", "status": "passed", "count": 4},
+    {"test": "collection_module_resolution", "status": "passed", "count": 5},
+    {"test": "db_tls_copy_stat_restorecon_rendered_config_consistency", "status": "passed"},
+    {"test": "db_tls_legacy_guard_no_auto_delete", "status": "passed"},
+    {"test": "apache_listener_render_no_stock_vhost_and_order", "status": "passed"},
+    {"test": "offline_unittest_suite_including_openssl_ca_san", "status": "passed", "count": 8},
+    {"test": "actual_remote_deployment", "status": "not_run", "reason": "No authorized live RHEL VMs in build environment"},
+    {"test": "local_ansible_execution_and_service_runtime", "status": "not_run", "reason": "Unix socket bind probe returned PermissionError [Errno 1] Operation not permitted; RHEL httpd, mariadbd and PHP executables unavailable"}
+  ],
+  "user_reported_prior_deployment": {
+    "scope": "user supplied terminal log after manual MariaDB TLS correction; not this v2.1 archive",
+    "controller_preflight": "passed",
+    "mariadb_service": "started",
+    "sungjuk_database": "created",
+    "score_table": "created",
+    "sample_rows_inserted": 5,
+    "db_security_assertions": "passed",
+    "php_lint": "passed",
+    "apache_config_before_v2_1_fix": "failed: stock ssl.conf references missing localhost.crt",
+    "apache_config_after_v2_1_fix": "not_run"
+  },
+  "notes": [
+    "Actual RHEL runtime and end-to-end deployment are separate from syntax and template tests.",
+    "No user Vault password, private key, deployed CA or generated runtime report is bundled.",
+    "CryptographyDeprecationWarning (DSA) and legacy community.mysql compatibility warnings are not hidden.",
+    "column_case_sensitive is specified explicitly in mysql_user; table-level SELECT privilege is retained."
+  ]
+}
