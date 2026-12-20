@@ -1,0 +1,381 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sungjuk v2.1.0 · Core 2.21 · TLS/SSL 수정 실습</title><style>*{box-sizing:border-box}body{margin:0;color:#1e2e40;background:#edf2f5;font:16px/1.7 system-ui,"Malgun Gothic",sans-serif}header{background:#0c243a;color:#fff;padding:45px 0 40px;border-bottom:5px solid #2aa99b}.wrap{max-width:1080px;margin:auto;padding:0 27px}.kicker{letter-spacing:.12em;color:#8fe0d6;font-weight:700;font-size:13px}h1{font-size:40px;line-height:1.2;margin:10px 0 16px}header p{color:#d7e5ee;margin:0}main{padding:32px 0 60px}.sheet{background:#fff;border:1px solid #dbe6eb;border-radius:13px;padding:32px;margin-bottom:24px;box-shadow:0 4px 16px #132c4010}h2{font-size:27px;letter-spacing:-.02em;color:#13344d;margin:0 0 16px}h3{font-size:21px;color:#126d67;border-top:1px solid #dae6e8;padding-top:25px;margin-top:32px}h4{font-size:18px;color:#173d54}p,li{color:#35485a}code{background:#e8f1f3;color:#124a50;padding:2px 4px;border-radius:4px;overflow-wrap:anywhere}.code{background:#10283c;border-radius:9px;color:#e0eff8;margin:14px 0;overflow:hidden}.lang{background:#1c3c51;padding:6px 13px;color:#b1dcd9;font-size:12px;font-weight:600;text-transform:uppercase}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;margin:0;font-size:13px;line-height:1.6;font-family:Consolas,monospace}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin:10px 0 20px}th{background:#e4eff1;color:#17394a;text-align:left}td,th{border-bottom:1px solid #dbe6e9;padding:10px 12px;vertical-align:top}tr:nth-child(even){background:#f7fafb}a{color:#127b71}.diagram{display:grid;grid-template-columns:1fr 40px 1fr 40px 1fr;align-items:center;gap:8px;margin:20px 0}.node{border:1px solid #bdd4d6;background:#f0f8f7;border-radius:10px;padding:16px;min-height:140px}.node b{display:block;font-size:18px;color:#125e5b}.node span{font-size:13px;color:#526b76;display:block}.arrow{text-align:center;color:#187c72;font-weight:800;font-size:22px}.callout{border-left:4px solid #d59c2d;padding:12px 16px;background:#fff7e6;color:#734f12;margin-top:18px}.path{font-family:Consolas,monospace;font-size:13px;background:#f0f4f6;padding:18px;white-space:pre-wrap;color:#264553}.nav{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}.nav a{font-weight:600;text-decoration:none;background:#eaf5f3;padding:6px 12px;border-radius:30px}footer{color:#627484;font-size:13px;padding:0 27px 32px}@media(max-width:780px){.diagram{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}.sheet{padding:20px}h1{font-size:30px}}@media print{body{background:white}.sheet{box-shadow:none;border:none;padding:0}.code{color:#10283c;background:#edf4f6}.lang{background:#d6e6e8;color:#153b4c}header{background:white;color:#10283c;border-bottom:3px solid #127b71}header p,.kicker{color:#124a50}.nav{display:none}}</style></head><body><header><div class="wrap"><div class="kicker">ANSIBLE CORE 2.21 / PYTHON 3.12 / RHEL 9.9</div><h1>성적 관리 시스템 인프라 자동화 v2.1</h1><p>v2.1.0 · DB TLS 및 Apache SSL 오류 수정 · 교수자/학습자 공용 가이드 · Python 3.12 venv · Apache + PHP-FPM + MariaDB</p></div></header><main class="wrap"><section class="sheet"><h2>실습 아키텍처</h2><div class="diagram"><div class="node"><b>Control Node</b><span>192.168.201.50</span><span>Python 3.12 .venv · Ansible Core 2.21</span><span>Project collections · Vault</span><span>SSH TCP/22 → Web &amp; DB</span></div><div class="arrow">→</div><div class="node"><b>Web Server</b><span>192.168.201.10</span><span>HTTPS · PHP-FPM</span><span>80→443 · TLS</span></div><div class="arrow">→</div><div class="node"><b>DB Server</b><span>192.168.201.20</span><span>MariaDB · sungjuk.score</span><span>3306/TLS, Web IP만 허용</span></div></div><p>Control Node는 DB 관리에 SSH를 사용합니다. DB 계정은 Web 서버에서만 사용하며 직접 3306 포트 접근은 차단합니다.</p><h3>버전 전환 구조</h3><div class="diagram" style="grid-template-columns:1fr 40px 1fr"><div class="node"><b>시스템 환경</b><span>/usr/bin/python3 (3.9)</span><span>/usr/bin/ansible (2.14.18)</span><span>기존 Collection 유지</span></div><div class="arrow">∥</div><div class="node"><b>프로젝트 독립 환경</b><span>.venv/bin/python (3.12)</span><span>.venv/bin/ansible (2.21.x)</span><span>./collections · posix 2.2.2 · mysql 3.16.1</span></div></div><div class="callout"><b>필수:</b> 전용 실습 VM을 사용하고 사전 스냅샷을 생성하십시오. 가명 데이터만 사용합니다. 외부 공개 서비스나 기존 업무 서버에 미검토 실행을 금지합니다.</div><div class="callout"><b>핵심 수정:</b> MariaDB 인증서를 데이터 디렉터리 밖 표준 PKI 경로로 배치하고 Apache의 stock SSL VirtualHost를 전용 리스너로 교체했습니다. 기존 DB가 정상이라면 초기화하거나 삭제하지 마십시오.</div><div class="nav"><a href="#run">설치·실행</a><a href="#recovery">TLS/SSL 복구</a><a href="#lesson">8차시 교안</a><a href="#refs">공식 문서</a></div></section><section class="sheet" id="run"><h2>Sungjuk E2E Infrastructure Automation v2.1.0 — RHEL 9.9 / Ansible Core 2.21</h2>
+<p>전용 VMware Host-Only 실습 VM 3대에서 Ansible로 Apache + PHP-FPM + MariaDB 기반 성적 조회 서비스를 자동 배포한다. <strong>실제 개인정보를 사용하지 않는다.</strong> Apache/MariaDB를 선택했으며 Nginx/MySQL 동시 설치는 하지 않는다. v2.1에서는 MariaDB TLS 경로 및 Apache 기본 SSL 충돌을 수정했고, Control Node Python 3.12 가상환경과 Core 2.21, 프로젝트 전용 Collection 경로를 사용한다. 기존 시스템 Ansible 2.14.18은 유지한다.</p>
+<h3>1. 토폴로지</h3>
+<div class="scroll"><table><thead><tr><th>역할</th><th>호스트명</th><th>IP</th><th>기능</th></tr></thead><tbody>
+<tr><td>Control</td><td>ansible.idm.koreai.edu</td><td>192.168.201.50</td><td>SSH, Ansible, 검증 보고서</td></tr>
+<tr><td>Web</td><td>www.idm.koreai.edu</td><td>192.168.201.10</td><td>Apache HTTPS, PHP-FPM, 성적 조회</td></tr>
+<tr><td>DB</td><td>db.idm.koreai.edu</td><td>192.168.201.20</td><td>MariaDB TLS, sungjuk.score</td></tr>
+</tbody></table></div>
+<ul>
+<li>Control → Web/DB TCP 22, Control/실습망 → Web TCP 80(리다이렉트)/443</li>
+<li>Web → DB TCP 3306만 허용, Control → DB 3306은 차단</li>
+<li>실제 인터넷 공개 금지. 기본 CIDR 192.168.201.0/24.</li>
+<li>설치 전 <strong>웹/DB VM의 일관된 스냅샷</strong> 생성. RHEL 9.9의 BaseOS/AppStream 설치 소스, SSH 및 sudo가 준비된 전용 신규 VM을 권장한다. 기존 서비스가 있는 장비에 바로 실행하지 않는다.</li>
+<li>SELinux Enforcing과 firewalld 활성 상태를 유지. 대상 IP 인터페이스가 명시적으로 지정된 zone(기본 public)에 속하고 그 zone에 ssh 서비스가 영구/런타임 허용되어야 한다.</li>
+<li>다른 zone의 source binding, direct/policy/rich rule, 포워딩, 경쟁 서비스(Nginx/MySQL 등)를 별도로 점검. 실습 노드는 단일 전용 관리망을 권장한다. 본 프로젝트는 기존의 모든 방화벽 규칙을 초기화하지 않는다.</li>
+</ul>
+<h3>2. 사전 준비 및 기존 프로젝트의 안전한 전환</h3>
+<h4>버전·경로 구성</h4>
+<div class="scroll"><table><thead><tr><th>구분</th><th>버전 / 경로</th></tr></thead><tbody>
+<tr><td>기존 시스템 Ansible</td><td>2.14.18 / /usr/bin/ansible (변경하지 않음)</td></tr>
+<tr><td>Control Node</td><td>Python 3.12 / .venv, ansible-core 2.21.x</td></tr>
+<tr><td>Managed Nodes</td><td>RHEL 9 시스템 Python /usr/bin/python3 (3.9 이상)</td></tr>
+<tr><td>프로젝트 전용 Collections</td><td>./collections/ansible_collections</td></tr>
+<tr><td>ansible.posix</td><td>2.2.2 (requires_ansible &gt;=2.16.0)</td></tr>
+<tr><td>community.mysql</td><td>3.16.1 (requires_ansible &gt;=2.9.10)</td></tr>
+<tr><td>Inventory</td><td>web:www, db:db01 (그룹-호스트 중복 제거)</td></tr>
+</tbody></table></div>
+<p>제작 환경에서 Core 2.21.7과 위 Collection의 설치 및 구문 검사를 수행했다. Core 2.21의 Python 지원 범위에서 Control은 3.12~3.14, Managed는 3.9~3.14이다. RHEL system Python과 Python 모듈(SELinux, firewalld, PyMySQL)은 원격에서 그대로 사용한다. community.mysql은 현재 ansible.mysql로 이름이 변경되는 과정에 있으나 기존 역할을 보존하기 위해 3.16.1을 명시적으로 선택했다.</p>
+<h4>기존 프로젝트 사용자 전환 방법</h4>
+<p>기존 프로젝트(/home/nova/work/sungjuk-core221/sungjuk-ansible 또는 이전 v1 경로)를 직접 덮어쓰지 않는다. 새 디렉터리에 압축 해제하고 기존 Vault가 암호화되어 있는지 확인한 후 필요한 경우 복사한다. 이전 .venv, collections, output은 복사하지 않는다. 기존 host_vars/db.yml을 사용했다면 새 버전의 inventory/host_vars/db01.yml에 필요한 변수만 옮긴다. 실제 서버 hostname은 그대로 db.idm.koreai.edu이다.</p>
+<div class="code"><div class="lang">bash</div><pre>cd ~/work
+mkdir -p sungjuk-core221-v21
+unzip ~/Downloads/Sungjuk_Ansible_Core221_v2_1.zip -d sungjuk-core221-v21
+cd ~/work/sungjuk-core221-v21/sungjuk-ansible</pre></div>
+<p>ZIP 경로는 실제 내려받은 위치에 맞게 수정한다. 신규 프로젝트의 암호화된 Vault가 아직 없고 기존 배포와 동일 DB 암호를 유지하려는 경우만 아래 명령을 실행한다.</p>
+<div class="code"><div class="lang">bash</div><pre># 암호화 파일의 헤더만 확인
+grep -q &#x27;^\$ANSIBLE_VAULT;&#x27; ~/work/sungjuk-core221/sungjuk-ansible/inventory/group_vars/all/vault.yml &amp;&amp; \
+  test ! -e inventory/group_vars/all/vault.yml &amp;&amp; \
+  install -m 0600 ~/work/sungjuk-core221/sungjuk-ansible/inventory/group_vars/all/vault.yml \
+    inventory/group_vars/all/vault.yml</pre></div>
+<p>기존 Vault가 없으면 3절의 신규 생성 절차를 사용한다. 기존 DB가 정상 구축되어 있다면 동일 암호를 유지하고 DB/PKI 파일을 삭제하지 않는다. 실제 기존 경로가 v1과 다르면 복사 원본 경로를 조정한다. 기존 데이터는 스냅샷과 DB 백업을 먼저 준비한다. TLS/SSL 복구 지침은 docs/TLS_SSL_RECOVERY.md에 있다.</p>
+<p>제어 노드:</p>
+<div class="code"><div class="lang">bash</div><pre>hostnamectl
+ip -br -4 addr
+getenforce
+sudo dnf repolist
+sudo dnf install -y python3.12 python3.12-pip openssl curl unzip
+/usr/bin/ansible --version  # 기존 RPM 설치 확인(있는 경우)
+python3.12 --version</pre></div>
+<p>Web/DB VM 콘솔에서 각각:</p>
+<div class="code"><div class="lang">bash</div><pre>hostnamectl
+ip -br -4 addr
+getenforce
+sudo systemctl is-active sshd firewalld
+sudo firewall-cmd --get-active-zones
+sudo firewall-cmd --list-all-zones
+sudo firewall-cmd --permanent --list-all-zones
+sudo firewall-cmd --direct --get-all-rules
+sudo firewall-cmd --get-policies
+sudo ss -lntp
+sudo dnf repolist
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</pre></div>
+<p>FIPS 환경이면 사용 가능한 RSA 호스트 키 지문을 확인한다. SSH/방화벽이 비활성인 경우 VM 콘솔에서 관리자가 안전하게 준비한다. 예를 들어 실제 인터페이스가 ens160이고 public zone 사용이 적합한 경우 NetworkManager 연결 이름을 확인하여 해당 연결의 zone을 설정한다. 기존 SSH 연결을 끊지 말고 콘솔에서 새 연결 검증 후 진행한다. 기존 방화벽을 무조건 초기화하지 않는다.</p>
+<p>제어 노드의 nova 계정에 키가 없다면:</p>
+<div class="code"><div class="lang">bash</div><pre>ssh-keygen -t ed25519
+ssh-copy-id nova@192.168.201.10
+ssh-copy-id nova@192.168.201.20
+ssh nova@192.168.201.10
+ssh nova@192.168.201.20</pre></div>
+<p>첫 연결 시 콘솔에서 확인한 서버 지문과 비교하고 맞을 때만 신뢰한다. FIPS에서는 RSA 3072 이상 사용. 두 호스트 sudo 비밀번호가 같으면 -K 한 번 입력할 수 있다. 서로 다르면 안전한 별도 Vault 변수/호스트별 인증 구성이 필요하다. SSH 호스트 검증 비활성화 금지.</p>
+<h3>3. 프로젝트 준비 — 가상환경·Collection·Vault</h3>
+<h4>방법 A: 부트스트랩 스크립트 (권장)</h4>
+<p>2절에서 새 디렉터리에 압축 해제 후 nova 계정으로 실행한다. PyPI 및 Galaxy 접근 또는 사전 준비된 사내 패키지 저장소가 필요하다. 스크립트는 시스템 Python, 시스템 Ansible, ~/.ansible/collections를 변경하지 않는다.</p>
+<div class="code"><div class="lang">bash</div><pre>bash scripts/bootstrap.sh
+source activate-env.sh</pre></div>
+<p>bootstrap은 .venv 생성, requirements-core.txt 설치, 프로젝트 전용 Collection 설치 및 환경 검사, 실제 설치 버전 output/requirements-lock.txt 기록을 수행한다. 중간에 설치 실패 시 오류를 보고하므로 비정상 상태에서 원격 배포하지 않는다. sudo로 실행하지 않는다.</p>
+<h4>방법 B: 수동 설치 (A 대신 선택)</h4>
+<div class="code"><div class="lang">bash</div><pre>python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-core.txt
+source activate-env.sh
+ansible-galaxy collection install -r requirements.yml -p ./collections
+python scripts/check_env.py
+python -m pip freeze &gt; output/requirements-lock.txt</pre></div>
+<p>requirements-core.txt는 보안 패치 업데이트를 받을 수 있도록 2.21.x 범위를 지정한다. 정확히 검증한 환경의 패키지 목록은 docs/requirements-tested.txt에서 참고할 수 있다. 설치 후 실제 버전을 output/requirements-lock.txt에 기록한다.</p>
+<div class="code"><div class="lang">text</div><pre>ansible-core&gt;=2.21,&lt;2.22
+PyYAML&gt;=6.0,&lt;7.0</pre></div>
+<p>requirements.yml:</p>
+<div class="code"><div class="lang">yaml</div><pre>---
+collections:
+  - name: ansible.posix
+    version: &quot;2.2.2&quot;
+  - name: community.mysql
+    version: &quot;3.16.1&quot;</pre></div>
+<p>ansible.cfg 핵심:</p>
+<div class="code"><div class="lang">ini</div><pre>[defaults]
+inventory = ./inventory/hosts.yml
+roles_path = ./roles
+collections_path = ./collections
+collections_scan_sys_path = False
+host_key_checking = True
+retry_files_enabled = False
+interpreter_python = auto_silent
+inject_facts_as_vars = False</pre></div>
+<p>activate-env.sh는 현재 셸에 ANSIBLE_CONFIG를 프로젝트 경로로 지정하고 Collection 관련 환경변수의 재정의를 제거한다. inject_facts_as_vars=False로 설정하고 preflight 역할에서는 ansible_facts[&#x27;distribution&#x27;], ansible_facts[&#x27;selinux&#x27;] 등 명시적 fact를 사용하여 최신 Core의 fact 주입 변경에 대응했다. 다른 프로젝트로 전환할 때는 deactivate; unset ANSIBLE_CONFIG를 실행한다.</p>
+<h4>격리 및 모듈 검사</h4>
+<div class="code"><div class="lang">bash</div><pre>command -v ansible
+ansible --version
+ansible-config dump --only-changed
+ansible-galaxy collection list
+python scripts/check_env.py</pre></div>
+<p>기대 결과: .venv/bin/ansible, Core 2.21.x, Python 3.12, Collection 검색 경로는 프로젝트 collections 하나뿐이다. output/environment-report.json의 status가 passed여야 한다. 이 검사는 실제 Core 설정, Collection MANIFEST 버전, requires_ansible, SSH host key 검증 여부를 검사한다. 요구사항 불충족 시 배포 전 controller.yml이 중단한다.</p>
+<h4>Vault 준비</h4>
+<p>이미 검증된 암호화 Vault를 복사했다면 신규 생성하지 않는다. 없으면 랜덤 비밀번호를 생성하고 등록한다.</p>
+<div class="code"><div class="lang">bash</div><pre>openssl rand -hex 24
+ansible-vault create inventory/group_vars/all/vault.yml
+chmod 0600 inventory/group_vars/all/vault.yml</pre></div>
+<p>Vault 편집기에 생성한 영숫자 32~64자의 랜덤 비밀번호를 아래 변수에 등록한다. 이 문자열을 그대로 사용하지 않는다.</p>
+<div class="code"><div class="lang">yaml</div><pre>vault_db_password: &quot;여기에_생성한_48자리_hex_문자열&quot;</pre></div>
+<p>Vault 암호는 별도 안전한 위치에 보관. 비밀번호를 명령행 -e, Git, 화면 캡처 또는 일반 로그에 남기지 않는다. 비밀 설정의 변경 diff는 금지한다.</p>
+<p>기본 zone 설정이 실제와 다르면 inventory/host_vars/www.yml, inventory/host_vars/db01.yml에 해당 호스트의 firewall_zone을 지정한다. 프로젝트의 IP, 문서 루트, DB 계정은 기본 구성으로 검증하도록 설계했다. IP나 경로 변경 시 PHP 절대 경로, 인증서 SAN, 방화벽과 보고서 테스트를 모두 검토한다.</p>
+<h3>4. 사전 점검 및 한 번에 배포</h3>
+<p>v2.1은 DB TLS 파일을 /etc/pki/tls/certs 및 /etc/pki/tls/private에 배치하며, DB 초기화 디렉터리에 파일을 생성하지 않는다. 기존 mysql 시스템 테이블이 없고 v2.0의 sungjuk-tls 잔재가 있으면 안전 중단하며 자동으로 삭제하지 않는다. MariaDB가 이미 성공한 서버에서는 기존 DB를 재사용한다.</p>
+<p>Apache Web Role은 전용 실습 VM의 stock ssl.conf를 백업하고 HTTPS IP Listener + Session Cache 전용 설정으로 교체한다. 성적 관리 VirtualHost는 00-sungjuk.conf에 유지한다. 인증서 파일이 존재하는지 검증 후 httpd -t를 실행한다. 다른 사이트가 운영 중인 호스트에는 적용하지 않는다.</p>
+<p>아래 명령은 프로젝트 .venv를 활성화한 상태에서 실행한다. tests/test_project.py는 설치된 Collection이나 암호화 Vault를 검사 대상에 포함하지 않으며 실제 원격 실행을 대체하지 않는다.</p>
+<div class="code"><div class="lang">bash</div><pre>source activate-env.sh
+python scripts/check_env.py
+ansible-inventory --graph --ask-vault-pass
+ansible all -m ping --ask-vault-pass
+bash scripts/validate.sh
+ansible-playbook playbooks/controller.yml --ask-vault-pass</pre></div>
+<p>controller.yml의 로컬 검증을 통과한 후 실행한다. 초기 설치에서는 --limit 또는 --start-at-task로 단계를 건너뛰지 않는다.</p>
+<div class="code"><div class="lang">bash</div><pre>ansible-playbook playbooks/site.yml --syntax-check --ask-vault-pass
+ansible-playbook playbooks/preflight.yml -K --ask-vault-pass -e lab_confirm=true
+ansible-playbook playbooks/site.yml -K --ask-vault-pass -e lab_confirm=true</pre></div>
+<p>전용 VM에서 실행 의도를 확인한 뒤에만 lab_confirm=true 사용. site/preflight/verify는 각각 controller.yml을 가져와 로컬 환경을 우선 검사하며 output/environment-report.json을 생성한다. 원격 작업은 환경 검사 통과 후에 진행된다. 사전 점검은 환경/권한/zone을 실패 시 중단한다. site.yml은 변경이 발생하는 실제 배포이며, 최초 미설치 호스트에 대한 --check는 지원하지 않는다. DB 장애 시 웹 배포가 중단된다. 중간 단계 중단 시 이미 적용된 변경은 자동 복구되지 않는다.</p>
+<h3>5. 서비스 접속 및 확인</h3>
+<div class="code"><div class="lang">bash</div><pre>curl --cacert output/web-ca.crt https://192.168.201.10/health.php
+curl --cacert output/web-ca.crt https://192.168.201.10/
+curl -I --max-time 10 http://192.168.201.10/
+cat output/deployment-report.json
+ansible-playbook playbooks/verify.yml --ask-vault-pass</pre></div>
+<p>예상 건강 응답(설계 예시; 실행 결과 아님):</p>
+<div class="code"><div class="lang">json</div><pre>{&quot;status&quot;:&quot;ok&quot;,&quot;database&quot;:&quot;ok&quot;,&quot;db_tls&quot;:true,&quot;records&quot;:5}</pre></div>
+<p>Windows 11 브라우저: https://192.168.201.10/ 또는 DNS/hosts가 올바르면 https://www.idm.koreai.edu/. 신뢰된 공개 CA가 아니라 실습 전용 CA이므로, 별도로 안전하게 전달받은 output/web-ca.crt의 SHA-256 지문을 확인 후 Windows의 현재 사용자 신뢰 루트 인증기관에 등록(관리 정책에 따름). 개인키는 절대 전달하지 않는다. 실습 종료 후 신뢰 등록 제거. 인증서 검증 생략(-k, validate_certs=false)을 정상 운영 방법으로 사용하지 않는다.</p>
+<h3>6. DB 확인 (DB VM 콘솔)</h3>
+<div class="code"><div class="lang">bash</div><pre>sudo mariadb --protocol=socket</pre></div>
+<div class="code"><div class="lang">sql</div><pre>SHOW DATABASES;
+USE sungjuk;
+SHOW CREATE TABLE score;
+SELECT student_no,name,korean,english,math,
+       ROUND((korean+english+math)/3.0,2) AS average
+FROM score ORDER BY student_no;
+SELECT ROUND(AVG((korean+english+math)/3.0),2) AS class_average FROM score;
+SHOW GRANTS FOR &#x27;sungjuk_reader&#x27;@&#x27;192.168.201.10&#x27;;
+SHOW VARIABLES LIKE &#x27;require_secure_transport&#x27;;
+SHOW VARIABLES LIKE &#x27;have_ssl&#x27;;
+SELECT User,Host FROM mysql.user ORDER BY User,Host;</pre></div>
+<p>예상 5명, 평균 88.93점. SELECT 전용 계정이므로 앱은 조회만 지원한다. 관리자용 INSERT/UPDATE는 DB VM에서 별도 승인 후 수행하며 샘플 데이터의 학번은 재실행해도 덮어쓰지 않는다.</p>
+<h3>7. Hardening</h3>
+<ul>
+<li>SELinux Enforcing 유지 및 httpd_can_network_connect_db 활성화. restorecon으로 표준 레이블 적용.</li>
+<li>MariaDB 특정 IPv4 바인딩, 3306 일반 포트/서비스 허용 제거 후 Web IP 허용과 그 외 IPv4 거부 우선순위 적용.</li>
+<li>Apache HTTP → HTTPS, 실습망 IP 제한 및 HTTP 보안 헤더, 디렉터리 인덱스/TRACE 비활성화.</li>
+<li>Web/DB 각각 독립 실습 CA와 RSA 3072 인증서(SAN IP/DNS), TLS 1.2/1.3. DB require-secure-transport=ON, PHP PDO CA/서버 신원 검증.</li>
+<li>Vault + no_log, 웹 문서 루트 외부 비밀 파일 root:apache 0640. DB 익명 사용자 제거, 원격 root가 있으면 실패 및 관리자 점검.</li>
+<li>score 최소 권한 SELECT, SQL 준비문(PREPARE), 출력 escape, 오류 상세정보 비공개, auditd 활성.</li>
+<li>별도 SSH 키 인증 강제/루트 SSH 제한/OS 패치/CIS 전체 준수/실제 사용자 인증·RBAC/백업 운영/CA 교체 정책은 운영 확대 과제. 이 실습은 CIS 인증이나 완전한 프로덕션 보안을 보장하지 않는다.</li>
+</ul>
+<h3>8. 멱등성, 로그 및 장애 대응</h3>
+<h4>신규 환경 문제 해결</h4>
+<div class="scroll"><table><thead><tr><th>증상</th><th>해결 기준</th></tr></thead><tbody>
+<tr><td>ansible --version이 2.14.18</td><td>source activate-env.sh 후 command -v ansible 확인</td></tr>
+<tr><td>Collection 검색 경로가 ~/.ansible/collections 포함</td><td>activate-env.sh 재적용, ansible.cfg 및 ANSIBLE_COLLECTIONS_PATH 환경변수 검증</td></tr>
+<tr><td>Collection 모듈을 찾지 못함</td><td>가상환경에서 ansible-galaxy collection install -r requirements.yml -p ./collections 실행</td></tr>
+<tr><td>host/group 이름 중복</td><td>db 그룹은 유지하고 inventory 호스트 별칭을 db01로 변경</td></tr>
+<tr><td>Python 3.9 Control Node 경고</td><td>Python 3.12로 .venv 생성, /usr/bin/python3는 변경 금지</td></tr>
+<tr><td>Templating/conditional 오류</td><td>ansible_facts 명시 참조, assert/when이 bool인지 확인</td></tr>
+<tr><td>Vault 오류</td><td>올바른 Vault 암호 입력 및 vault_db_password 이름 확인(비밀번호를 로그로 출력하지 않음)</td></tr>
+<tr><td>Local RPC server did not start</td><td>실행 환경에서 로컬 Unix 소켓 생성이 허용되는지 확인; 정상 RHEL 호스트에서 다시 실행</td></tr>
+<tr><td>CryptographyDeprecationWarning: DSA</td><td>시험 환경에서 Core 2.21.7/cryptography 51.0.1 로딩 중 발생한 경고로 구문 검사와는 별개. Ed25519/RSA 사용, 경고 숨기기보다 지원 패치 확인</td></tr>
+</tbody></table></div>
+<h4>기존 시스템 Ansible로 복귀</h4>
+<div class="code"><div class="lang">bash</div><pre>deactivate
+unset ANSIBLE_CONFIG
+cd ~/work
+/usr/bin/ansible --version</pre></div>
+<p>프로젝트 전용 Collection은 다른 프로젝트에서 자동으로 사용되지 않으며, 삭제할 필요가 없다. 다른 프로젝트 설정 및 환경변수는 해당 프로젝트의 활성화 절차로 다시 적용한다.</p>
+<h4>재실행과 서비스 진단</h4>
+<div class="code"><div class="lang">bash</div><pre>ansible-playbook playbooks/site.yml -K --ask-vault-pass -e lab_confirm=true
+ansible-playbook playbooks/verify.yml --ask-vault-pass
+python3 tests/test_project.py</pre></div>
+<p>기대: DB 5명 유지, 인증서 및 스키마 재생성 없음, 변경된 서비스만 핸들러 적용. 보고서는 갱신되며 시작 상태 기록 때문에 전체 changed=0은 목표가 아니다. 신규 인증서 파일 생성 도중 실패했거나 인증서가 만료되면 PKI 일관성을 재검토 후 스냅샷 복원 또는 관리자가 계획된 갱신을 수행한다. 자동 인증서 갱신은 미제공.</p>
+<p>Web 로그:</p>
+<div class="code"><div class="lang">bash</div><pre>sudo apachectl -t
+sudo httpd -S
+sudo systemctl status httpd php-fpm
+sudo journalctl -u httpd -u php-fpm -n 80 --no-pager
+sudo tail -50 /var/log/httpd/sungjuk_error.log
+sudo getsebool httpd_can_network_connect_db
+sudo ausearch -m AVC -ts recent
+sudo ls -lZ /var/www/sungjuk-private</pre></div>
+<p>DB 로그:</p>
+<div class="code"><div class="lang">bash</div><pre>sudo systemctl status mariadb
+sudo journalctl -u mariadb -n 80 --no-pager
+sudo ss -lntp
+sudo firewall-cmd --zone=public --list-all
+sudo mariadb -e &quot;SHOW VARIABLES LIKE &#x27;have_ssl&#x27;;&quot;</pre></div>
+<p>방화벽 오류 시 실제 인터페이스 zone, 소스 기반 zone, direct/policy 및 우선순위가 더 높은 기존 rich rule 확인. SELinux AVC를 해결할 때 무조건 permissive로 전환 금지.</p>
+<h3>9. 롤백</h3>
+<p>이 프로젝트는 전용 VM에서 설정 파일을 신규 작성하고, firewalld 기존 일반 http/https/mysql 허용을 제거하며, DB 전송 정책을 변경하고 익명 계정을 삭제한다. 기존 DB의 업무 중단 및 SSH 설정 변경 최소화를 위해 SSH 정책은 자동 수정하지 않는다. 가장 안전한 실습 초기화는 <strong>Control/Web/DB의 사전 백업 및 VMware 스냅샷을 확인하고 일관된 시점의 Web/DB 스냅샷으로 복원</strong>하는 것이다. DB 변경 데이터가 있다면 먼저 관리자 백업.</p>
+<p>자동 DROP DATABASE, rm -rf, 방화벽 전역 reset, CA 키 자동 삭제를 제공하지 않는다. 구성 파일 template의 backup=true는 이미 있던 대상 파일 갱신 시 이전 버전을 남기지만 신규 파일/DB/firewalld 모두를 되돌리지는 않는다.</p>
+<h3>10. 산출물</h3>
+<ul>
+<li>requirements-core.txt, requirements.yml, ansible.cfg: Core/Collection 격리</li>
+<li>activate-env.sh, scripts/bootstrap.sh, scripts/check_env.py, scripts/validate.sh: 자동 설치 및 검증</li>
+<li>playbooks/controller.yml: Control Node 환경 검사</li>
+<li>playbooks/site.yml: 1회 실행 배포</li>
+<li>roles/: preflight, common, db, web, verify</li>
+<li>inventory/: 실습 IP/변수 및 Vault 예시</li>
+<li>output/: 실행 후 environment-report.json, requirements-lock.txt, 공개 CA 및 deployment-report.json (실제 환경 검사와 실행 결과)</li>
+<li>tests/test_project.py: 오프라인 YAML, 정책, 인벤토리, OpenSSL 검증</li>
+<li>docs/: 상세 교육 안내/평가 자료</li>
+</ul>
+<p>v2.1 제작 환경에 Python 3.12.16 및 Ansible Core 2.21.7을 실제 설치하고 기존과 동일한 Collection 2종을 프로젝트 디렉터리에 배치했다. 실제 Core/Collection 검색 경로와 manifest 버전 검증, 잘못된 경로 거부, Inventory, 테스트용 Vault, Playbook 4종 구문 검사, 모듈 5종 해석, 오프라인 테스트 8개를 통과했다. 신규 DB 경로 일치 및 Apache SSL 리스너/VirtualHost 회귀 테스트는 Jinja2 템플릿 렌더링을 포함한다.</p>
+<p>사용자 현장 로그에서는 먼저 수정된 MariaDB TLS 구성으로 DB 생성·TLS 보안 검증·5건 초기 데이터·PHP 구문 검사가 성공했으며, Apache stock ssl.conf에서만 오류가 남았다. 이 로그는 새 ZIP 전체의 현장 성공을 증명하지 않는다. 제작 환경은 Unix 도메인 소켓 bind를 제한하고 RHEL httpd/mariadbd/PHP 바이너리도 없어 실제 배포를 실행하지 못했다. Apache httpd -t와 실제 E2E 결과는 사용자 실습망에서 확인해야 한다.</p>
+<h4>v2.1 제작 환경 검증 요약</h4>
+<div class="scroll"><table><thead><tr><th>검증 항목</th><th>결과</th></tr></thead><tbody>
+<tr><td>Python 3.12.16 / ansible-core 2.21.7 실설치</td><td>통과</td></tr>
+<tr><td>Collection 경로 격리 및 오염 경로 거부</td><td>통과</td></tr>
+<tr><td>암호화 테스트 Vault / Inventory</td><td>통과</td></tr>
+<tr><td>site/preflight/verify/controller 구문 검사</td><td>통과</td></tr>
+<tr><td>DB TLS 경로·권한·순서·템플릿 회귀 검사</td><td>통과</td></tr>
+<tr><td>Apache SSL 리스너·default vhost·설정 순서 회귀 검사</td><td>통과</td></tr>
+<tr><td>오프라인 테스트 8개 및 OpenSSL CA/SAN 검증</td><td>통과</td></tr>
+<tr><td>실제 사용자 로그: MariaDB TLS 수정 이후 DB 생성 및 보안</td><td>성공 관측 (이전 수동 수정본)</td></tr>
+<tr><td>실제 v2.1 원격 배포 · Apache · PHP/MariaDB E2E</td><td>현장 검증 필요</td></tr>
+</tbody></table></div>
+<p>docs/validation-report.json에는 위 결과와 제한을 구분하여 기록했다. 실제 실습 결과는 output/environment-report.json, output/deployment-report.json에서 확인한다.</p></section><section class="sheet" id="recovery"><h2>v2.1.0 TLS/SSL 장애 수정 및 기존 실습 복구</h2>
+<h3>1. 현장 로그의 확인된 사실과 구현 변경</h3>
+<p>2026-12-20 사용자 실습 로그에서 Control Node의 Python 3.12/Core 2.21, Vault, SSH, RHEL 9.9, SELinux, firewalld 사전 검증이 성공했다. 초기 DB 서비스 실패 후, TLS 저장 위치를 표준 PKI 경로로 수정하고 다시 실행한 사용자 로그에서 MariaDB 서비스 시작, sungjuk DB/score 테이블, 가명 데이터 5건, SELECT 계정, 원격 root 거부 및 TLS 검증이 모두 성공했다. Apache 패키지/앱 배포와 PHP 구문 검사까지 통과했으나, stock ssl.conf가 없는 localhost.crt를 참조하여 httpd -t에서 실패했다.</p>
+<p>아래 수정본은 현장 장애 원인과 후속 수정 사항을 통합한 신규 패키지다. 사용자 로그는 DB 수정의 현장 성공 증거이며, 새 ZIP의 전체 배포 성공을 의미하지 않는다. Apache 수정은 제작 환경의 실제 RHEL httpd 실행으로 검증되지 않았으므로 현장에서 다시 확인한다.</p>
+<div class="scroll"><table><thead><tr><th>오류</th><th>수정</th></tr></thead><tbody>
+<tr><td>초기 MariaDB 데이터 디렉터리에 TLS 디렉터리 생성</td><td>인증서와 키를 /etc/pki/tls 아래에 배치, DB 데이터 디렉터리와 분리</td></tr>
+<tr><td>restorecon 경로와 복사 경로 불일치</td><td>db role defaults에서 하나의 경로 정의, copy/stat/restorecon/template에서 공통 사용</td></tr>
+<tr><td>기본 ssl.conf의 localhost.crt 미존재</td><td>stock ssl.conf를 백업하고 실습 IP HTTPS 리스너 설정으로 교체</td></tr>
+<tr><td>Apache 설정 검사 전 파일 누락</td><td>웹 인증서/개인키의 regular file 및 non-empty 조건 확인 후 httpd -t</td></tr>
+<tr><td>기존 미초기화 DB에 legacy TLS 잔재</td><td>자동 삭제/이동 없이 안전 중단, 아래 관리자 조건부 복구 절차 사용</td></tr>
+</tbody></table></div>
+<h3>2. 표준 MariaDB TLS 배치</h3>
+<div class="scroll"><table><thead><tr><th>파일</th><th>경로</th><th>소유권 및 모드</th></tr></thead><tbody>
+<tr><td>CA 공개 인증서</td><td>/etc/pki/tls/certs/sungjuk-db-ca.crt</td><td>root:root 0644</td></tr>
+<tr><td>DB 서버 인증서</td><td>/etc/pki/tls/certs/sungjuk-db.crt</td><td>root:root 0644</td></tr>
+<tr><td>DB 서버 개인키</td><td>/etc/pki/tls/private/sungjuk-db.key</td><td>root:mysql 0640</td></tr>
+<tr><td>원본 CA 및 서버 키</td><td>/root/sungjuk-pki/</td><td>root 전용 0700 디렉터리</td></tr>
+<tr><td>DB 데이터</td><td>/var/lib/mysql/</td><td>MariaDB 패키지/서비스 관리</td></tr>
+</tbody></table></div>
+<p>roles/db/defaults/main.yml에 세 경로를 지정하여 copy, stat, restorecon, OpenSSL verify, 99-sungjuk.cnf에서 동일하게 사용한다. 실제 TLS 키는 공개하지 않는다. CA 개인키는 DB 서버 외부로 배포하지 않는다.</p>
+<p>최종 DB 설정 예상(192.168.201.20):</p>
+<div class="code"><div class="lang">ini</div><pre>[mariadb]
+bind-address=192.168.201.20
+port=3306
+local-infile=0
+ssl-ca=/etc/pki/tls/certs/sungjuk-db-ca.crt
+ssl-cert=/etc/pki/tls/certs/sungjuk-db.crt
+ssl-key=/etc/pki/tls/private/sungjuk-db.key
+require-secure-transport=ON
+tls-version=TLSv1.2,TLSv1.3</pre></div>
+<h3>3. 이미 MariaDB가 성공한 실습 환경: 안전하게 재배포</h3>
+<p>현재 사용자처럼 db01 서비스 및 score 데이터가 정상 생성되었다면, 데이터 디렉터리 이동/초기화/삭제를 수행하지 않는다. 기존 VM 스냅샷 및 DB 백업을 확보하고, 새 v2.1 ZIP을 기존 소스에 덮어쓰지 말고 별도 디렉터리에서 시작한다. 기존 암호화 Vault를 복사하여 동일 DB 계정 암호를 사용한다. 기존 서버의 /root/sungjuk-pki 및 /root/sungjuk-web-pki는 그대로 두어 CA와 서버 키를 재사용한다.</p>
+<p>Control Node에서 2~4절(README)의 bootstrap, Vault 복사, preflight, site 명령을 진행한다. site.yml은 score 샘플 학번이 존재하면 삽입을 건너뛰고 테이블과 서비스를 유지하며, 설정 변경 시에만 해당 핸들러를 호출한다. 이 방식은 수렴을 의도하지만 실제 전체 멱등성은 재실행으로 검증해야 한다.</p>
+<p>DB 콘솔에서 현재 상태와 백업 필요 여부를 확인:</p>
+<div class="code"><div class="lang">bash</div><pre>sudo systemctl status mariadb --no-pager
+sudo mariadb --protocol=socket -e &quot;SELECT COUNT(*) AS records FROM sungjuk.score;&quot;
+sudo mariadb --protocol=socket -e &quot;SHOW VARIABLES WHERE Variable_name IN (&#x27;ssl_ca&#x27;,&#x27;ssl_cert&#x27;,&#x27;ssl_key&#x27;,&#x27;have_ssl&#x27;,&#x27;require_secure_transport&#x27;);&quot;</pre></div>
+<p>기존 초기 데이터의 예상 행 수는 5. 이미 정상 학사 데이터를 추가한 경우 추가 데이터는 삭제하지 않는다.</p>
+<h3>4. 아직 MariaDB가 초기화되지 않은 실패 환경만: legacy TLS 복구</h3>
+<p>먼저 DB VM 콘솔에서 확인한다.</p>
+<div class="code"><div class="lang">bash</div><pre>sudo systemctl status mariadb --no-pager -l
+sudo journalctl -u mariadb -n 80 --no-pager
+sudo ls -laZ /var/lib/mysql
+sudo find /var/lib/mysql -mindepth 1 -maxdepth 1 -printf &#x27;%f\n&#x27;</pre></div>
+<p>MariaDB 서비스가 시작되지 않았고 journal에서 데이터 디렉터리가 비어 있지 않아 초기화가 중단되었음을 확인했으며, /var/lib/mysql에 시스템 테이블(mysql) 및 그 외 실제 데이터 없이 sungjuk-tls 디렉터리만 남아 있을 때만 다음을 사용한다. 명령은 조건이 하나라도 다르면 중단한다. 폴더의 원본을 /root/sungjuk-pki의 안전한 별도 백업 디렉터리로 이동하며 DB 데이터나 인증서를 삭제하지 않는다.</p>
+<div class="code"><div class="lang">bash</div><pre>sudo bash -eu &lt;&lt;&#x27;SH&#x27;
+if systemctl is-active --quiet mariadb; then
+  echo &quot;MariaDB is running; ABORT.&quot; &gt;&amp;2
+  exit 1
+fi
+test ! -e /var/lib/mysql/mysql
+test ! -L /var/lib/mysql/mysql
+test -d /var/lib/mysql/sungjuk-tls
+test ! -L /var/lib/mysql/sungjuk-tls
+test &quot;$(find /var/lib/mysql -mindepth 1 -maxdepth 1 -printf &#x27;%f\n&#x27;)&quot; = &quot;sungjuk-tls&quot;
+test -d /root/sungjuk-pki
+backup=&quot;$(mktemp -d /root/sungjuk-pki/legacy-tls.XXXXXXXX)&quot;
+chmod 0700 &quot;$backup&quot;
+mv -- /var/lib/mysql/sungjuk-tls &quot;$backup/&quot;
+echo &quot;Legacy TLS backup: $backup&quot;
+SH</pre></div>
+<p>조건을 충족하지 않으면 수동 이동/삭제로 우회하지 말고 DB 관리자에게 확인한다. 초기화된 서버에 이전 TLS 디렉터리가 남아 있어도 v2.1은 삭제하지 않고 표준 경로를 사용한다. 재배포 이후 실제 연결 및 DB 데이터 유지 상태를 확인한 뒤 관리자 보존 정책에 따라 잔재를 처리한다.</p>
+<h3>5. Apache SSL 기본 설정 충돌 제거</h3>
+<p>RHEL mod_ssl 패키지의 stock /etc/httpd/conf.d/ssl.conf에는 localhost.crt를 사용하는 기본 SSL VirtualHost가 존재할 수 있다. 신규 서버에서 해당 파일이 생성되지 않았다면 httpd -t가 다른 vhost까지 검사하면서 실패한다.</p>
+<p>전용 실습 서버인 이 프로젝트는 기존 ssl.conf를 template backup=true로 보존하며, 새 ssl.conf는 HTTPS Listener와 Session Cache만 담당한다. 실제 SSL VirtualHost와 프로젝트 인증서는 00-sungjuk.conf가 관리한다. 이 설계는 다른 웹사이트도 서비스하는 Apache 서버를 대상으로 하지 않는다.</p>
+<div class="code"><div class="lang">apache</div><pre># /etc/httpd/conf.d/ssl.conf (v2.1 생성 예시)
+Listen 192.168.201.10:443 https
+SSLSessionCache shmcb:/run/httpd/sslcache(512000)
+SSLSessionCacheTimeout 300</pre></div>
+<div class="code"><div class="lang">apache</div><pre># /etc/httpd/conf.d/00-sungjuk.conf (핵심 발췌)
+&lt;VirtualHost 192.168.201.10:443&gt;
+    ServerName www.idm.koreai.edu
+    SSLEngine on
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    SSLCertificateFile /etc/pki/tls/certs/sungjuk-web.crt
+    SSLCertificateKeyFile /etc/pki/tls/private/sungjuk-web.key
+&lt;/VirtualHost&gt;</pre></div>
+<p>실행 순서: 인증서 생성 → 배포 → SSL VirtualHost → 전용 SSL listener → 인증서 존재 검사 → httpd -t → firewalld → 서비스 시작. Listen 443을 별도로 중복 등록하지 않는다. 가상 호스트는 실제 IP 전용이며, 기본 ssl.conf를 삭제하는 대신 필요한 공통 Listen을 관리한다.</p>
+<p>WEB VM에서 점검:</p>
+<div class="code"><div class="lang">bash</div><pre>sudo httpd -t
+sudo httpd -S
+sudo cat /etc/httpd/conf.d/ssl.conf
+sudo grep -nE &#x27;SSLCertificateFile|SSLCertificateKeyFile&#x27; /etc/httpd/conf.d/00-sungjuk.conf
+sudo systemctl status httpd php-fpm --no-pager
+sudo ss -lntp | grep -E &#x27;:80 |:443 &#x27;
+sudo journalctl -u httpd -u php-fpm -n 80 --no-pager</pre></div>
+<p>기대 상태: Syntax OK, 192.168.201.10:443 리스너, httpd/php-fpm active. 오류 발생 시 추가 개별 .conf 또는 443 중복, SELinux AVC, 인증서 경로, 기존 포트 충돌을 확인한다. SSL 검증 우회나 SELinux 비활성화는 정상 해결 방법이 아니다.</p>
+<h3>6. 최종 검증 및 판정</h3>
+<p>Control Node:</p>
+<div class="code"><div class="lang">bash</div><pre>source activate-env.sh
+ansible-playbook playbooks/verify.yml --ask-vault-pass
+curl --cacert output/web-ca.crt https://192.168.201.10/health.php
+cat output/environment-report.json
+cat output/deployment-report.json</pre></div>
+<p>예상 상태: HTTPS 200, db_tls=true, records&gt;=5, 직접 Control→DB 3306 차단, 민감 설정 URL 403/404. deployment-report.json은 검증 성공 시에만 passed이며 project_version=2.1.0으로 기록된다. 이전 배포 보고서나 제작 시점의 docs/validation-report.json과 혼동하지 않는다.</p>
+<h3>7. 경고와 실습 평가</h3>
+<p>DSA CryptographyDeprecationWarning 및 community.mysql 내부 to_native DeprecationWarning은 현재 핵심 배포 장애와 별개이며 숨기지 않는다. v2.1은 mysql_user의 column_case_sensitive를 명시하여 향후 기본값 변경 경고를 예방한다. 다른 부작용을 피하기 위해 Core 및 Collection 버전은 기존 2.21.x, 2.2.2, 3.16.1을 유지했다.</p>
+<p>학생 제출 증거: 수정 전후 TLS 경로, MariaDB TLS/score 확인, httpd -t 및 httpd -S, verify 보고서, 최소 한 번의 재실행 결과, 비밀 없는 장애 및 복구 기록.</p></section><section class="sheet" id="lesson"><h2>8차시 실습 운영안 — v2.1 TLS/SSL 복구 포함 (50분 × 8 = 400분)</h2>
+<p>실습 목표: Python 3.12 가상환경과 Ansible Core 2.21 환경을 격리하고 단일 Ansible 실행으로 2-Tier 애플리케이션을 안전하게 구성하고 생성된 검증 증거로 결과를 설명한다.</p>
+<div class="scroll"><table><thead><tr><th>차시</th><th>주제</th><th>이론 15분</th><th>실습 35분</th><th>제출 증거</th></tr></thead><tbody>
+<tr><td>1</td><td>인프라 설계·스냅샷</td><td>Control/Managed node, SSH, 포트 흐름</td><td>IP·SELinux·firewalld·repo 확인, 지문 비교, VM 스냅샷</td><td>IP 표·getenforce 및 zone 출력</td></tr>
+<tr><td>2</td><td>Core 2.21 환경 격리</td><td>Python 3.12, venv, Collection, Vault</td><td>bootstrap, activate-env, requirements, config, db01 별칭, Vault 및 ping</td><td>environment-report.json, graph/ping, syntax check</td></tr>
+<tr><td>3</td><td>MariaDB 자동화</td><td>데이터 계층·DDL·최소 권한</td><td>TLS 경로/권한·초기화 잔재 보호, SQL과 조건부 seed 이해, site.yml 실행</td><td>SHOW CREATE TABLE·GRANTS</td></tr>
+<tr><td>4</td><td>Apache·PHP 앱</td><td>PHP-FPM, PDO, 템플릿·handler</td><td>stock ssl.conf와 전용 Listener 구분, httpd -t, PHP/홈페이지 검증</td><td>웹 스크린샷·서비스 상태</td></tr>
+<tr><td>5</td><td>네트워크 Hardening</td><td>기본 거부·zone·rich rule</td><td>Web/DB 방화벽 정책과 부정 접속 검증</td><td>zone 규칙·직접 DB 차단 증거</td></tr>
+<tr><td>6</td><td>TLS·SELinux·비밀</td><td>CA/SAN·TLS, MAC, 최소 권한</td><td>openssl verify·curl --cacert, restorecon, getsebool, 권한 확인</td><td>CA 지문, TLS 및 SELinux 결과</td></tr>
+<tr><td>7</td><td>종단 간 검증</td><td>정상/부정 테스트, 재실행·멱등성</td><td>validate.sh, 독립 verify.yml, 재실행, 샘플 행 유지, 보고서 비교</td><td>environment-report.json·deployment-report.json·recap</td></tr>
+<tr><td>8</td><td>장애 대응·평가</td><td>서비스 로그·변경관리·복구</td><td>승인 하에 PHP-FPM 일시 중지 후 /health.php 실패, 서비스 재시작 후 검증, 결과 발표</td><td>장애 원인/복구 로그·최종 보고서</td></tr>
+</tbody></table></div>
+<h3>학생 실습 과제</h3>
+<ol>
+<li>/usr/bin/ansible과 .venv/bin/ansible의 버전, Python 경로, Collection 검색 경로 차이를 비교한다. 그룹 db, 호스트 별칭 db01의 차이 및 task/handler 실행 순서를 설명한다.</li>
+<li>score 데이터 5명의 평균을 확인한다. S001을 검색하면 S002가 출력되지 않는지 검사한다.</li>
+<li>DB 호스트의 SHOW GRANTS로 앱 계정이 score 테이블 SELECT만 보유하는지 확인한다.</li>
+<li>Control Node에서 3306 접속이 안 되는 이유와 Web→DB가 통과하는 이유를 설명한다.</li>
+<li>웹 CA의 파일 지문을 확인하고 인증서 검증을 생략하지 않고 접근한다.</li>
+<li>php-fpm 장애 복구 실습은 반드시 전용 VM에서 교수자 승인 후 시행한다. sudo systemctl stop php-fpm → curl --cacert output/web-ca.crt https://192.168.201.10/health.php → sudo systemctl start php-fpm → verify.yml 순서. Apache가 503/502 중 어떤 오류를 반환하는지 관찰한다. 실습 후 정상 상태를 확인한다.</li>
+<li>재배포 후 score 샘플이 중복되거나 변경되었는지 확인한다. 테스트 결과와 주의사항을 보고한다.</li>
+</ol>
+<h3>v2.1 추가 실습</h3>
+<ul>
+<li>3차시: TLS 파일 복사 경로와 restorecon, MariaDB 설정 템플릿의 경로가 일치하는지 확인. 전용 VM의 이전 실패 사례에 대해 복구 가이드의 조건을 검토한다. 실제 운영 데이터의 삭제나 재초기화는 금지한다.</li>
+<li>4차시: stock ssl.conf의 localhost.crt 참조 원인, 전용 Listen과 VirtualHost의 역할을 설명한다. httpd -t와 httpd -S로 검증한다.</li>
+<li>7차시: 오프라인 회귀 테스트 8개, verify.yml 성공 여부, 재실행 후 score 데이터 무결성을 제출한다.</li>
+</ul>
+<h3>교수자 평가 (100점)</h3>
+<ul>
+<li>환경, 접근 및 사전 점검 15점: VM IP/SSH/SELinux/zone 검증 및 fingerprint 확인</li>
+<li>Ansible 설계 및 비밀 관리 15점: venv/Collection 격리, 인벤토리/role/handler/Vault 적용</li>
+<li>DB 20점: sungjuk.score 생성·점수 범위·샘플 5건·SELECT 계정</li>
+<li>Web 15점: PHP-FPM, HTTPS, 홈페이지/검색 및 health 상태</li>
+<li>Hardening 20점: 특정 DB bind/IP 차단, TLS 검증, SELinux 유지, 비밀 권한</li>
+<li>E2E/재실행/복구 15점: 보고서, 중복 방지, 장애 및 복구 증거</li>
+</ul>
+<h4>정답과 예상 결과 (실제 실행 결과 아님)</h4>
+<ul>
+<li>실행 순서: controller → preflight → common → db → web → verify.</li>
+<li>환경 검증: Python 3.12, Core 2.21.x, ansible.posix 2.2.2, community.mysql 3.16.1, project collections 한 경로, scan_sys_path=false, inject_facts_as_vars=false.</li>
+<li>score 5건, 학생별 평균 약 S001 91.67, S002 86.67, S003 82.33, S004 96.33, S005 87.67; 전체 평균 88.93.</li>
+<li>DB TLS 활성: have_ssl=YES, require_secure_transport=ON. Control의 3306 연결 실패, web에서 health.php 성공.</li>
+<li>Ansible Vault 암호값/DB 비밀번호는 제출물에 포함하지 않는다.</li>
+<li>검증 보고서 status: passed, db_tls: true, record_count ≥ 5, direct_db_from_control: blocked.</li>
+<li>재실행은 보고서 상태 갱신으로 changed가 존재할 수 있으며, 변경이 없을 경우 패키지/서비스 설정과 DB 샘플 행은 수렴해야 한다.</li>
+</ul></section><section class="sheet" id="refs"><h2>공식 참고 문서</h2><ul><li><a href="https://httpd.apache.org/docs/current/en/bind.html">Apache HTTP Server 2.4 — Listen과 바인딩</a></li><li><a href="https://docs.ansible.com/projects/ansible-core/2.21/reference_appendices/release_and_maintenance.html">Ansible Core 2.21 — Release and maintenance / Python support</a></li><li><a href="https://docs.ansible.com/projects/ansible-core/2.21/reference_appendices/config.html">Ansible Core 2.21 — Configuration settings</a></li><li><a href="https://docs.ansible.com/projects/ansible/latest/collections_guide/collections_installing.html">Ansible — Installing Collections</a></li><li><a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/installing_and_using_dynamic_programming_languages/assembly_installing-and-using-python_installing-and-using-dynamic-programming-languages">RHEL 9 — Python 3.12 virtual environments</a></li><li><a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/deploying_web_servers_and_reverse_proxies/index">RHEL 9 — Deploying web servers and reverse proxies</a></li><li><a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_using_database_servers/using-mariadb_configuring-and-using-database-servers">RHEL 9 — Using MariaDB 및 TLS</a></li><li><a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/epub/using_selinux/enabling_and_disabling_selinux-disabling_selinux_changing-selinux-states-and-modes">RHEL 9 — Using SELinux</a></li><li><a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/mysql/mysql_query_module.html">Ansible — MySQL query 모듈 (최신 명칭은 ansible.mysql, 본 실습은 community.mysql 3.x)</a></li></ul></section></main><footer class="wrap">교육용 실습 프로젝트 · 실제 운영 환경 사용 전 별도 검증 필수</footer></body></html>
